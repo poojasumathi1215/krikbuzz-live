@@ -35,6 +35,33 @@ app.use(express.json({ limit: '20kb' }));
 app.use('/api/auth', authRoutes);
 app.use('/api/ai', aiRoutes);
 
+// HEALTH API
+
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+
+    res.json({
+      status: 'ok',
+      database: 'connected',
+      authentication: 'enabled',
+      websocket: 'enabled',
+      predictions: 'enabled',
+      chat: 'enabled',
+      adminControls: 'enabled',
+      ai: 'enabled',
+      message: 'Krikbuzz Live backend running'
+    });
+  } catch (error) {
+    console.error('Health check error:', error.message);
+
+    res.status(503).json({
+      status: 'error',
+      database: 'disconnected'
+    });
+  }
+});
+
 // SOCKET.IO
 
 const io = new Server(server, {
@@ -133,6 +160,7 @@ function getMatchData() {
 }
 
 // LOAD MATCH FROM DATABASE
+// FIX: Synchronize sequence using the latest saved ball.
 
 async function loadMatch() {
   const matchResult = await pool.query(
@@ -148,6 +176,37 @@ async function loadMatch() {
 
   const row = matchResult.rows[0];
 
+  const latestBallResult = await pool.query(
+    `SELECT COALESCE(MAX(seq), 0)::INTEGER AS max_seq
+     FROM balls
+     WHERE match_id = $1`,
+    [MATCH_ID]
+  );
+
+  const latestBallSeq = Number(
+    latestBallResult.rows[0].max_seq
+  );
+
+  const correctSeq = Math.max(
+    Number(row.seq) || 0,
+    latestBallSeq
+  );
+
+  if (correctSeq !== Number(row.seq)) {
+    await pool.query(
+      `UPDATE matches
+       SET seq = $1,
+           updated_at = NOW()
+       WHERE match_id = $2`,
+      [correctSeq, MATCH_ID]
+    );
+
+    console.log(
+      'Match sequence synchronized:',
+      correctSeq
+    );
+  }
+
   match = {
     id: row.match_id,
     team1: row.team1,
@@ -157,7 +216,7 @@ async function loadMatch() {
     score: Number(row.score),
     wickets: Number(row.wickets),
     legalBalls: Number(row.legal_balls),
-    seq: Number(row.seq),
+    seq: correctSeq,
     status: row.status
   };
 
@@ -188,6 +247,7 @@ async function loadMatch() {
   }));
 
   console.log('Match and ball history loaded from PostgreSQL.');
+  console.log('Latest ball sequence:', correctSeq);
 }
 
 // AUTHENTICATION
@@ -243,34 +303,6 @@ function requireAdmin(req, res, next) {
 
   next();
 }
-
-// HEALTH API
-
-app.get('/api/health', async (req, res) => {
-  try {
-    await pool.query('SELECT 1');
-
-    res.json({
-      status: 'ok',
-      database: 'connected',
-      authentication: 'enabled',
-      websocket: 'enabled',
-      predictions: 'enabled',
-      chat: 'enabled',
-      adminControls: 'enabled',
-      ai: 'enabled',
-      message: 'Krikbuzz Live backend running'
-    });
-
-  } catch (error) {
-    console.error('Health check error:', error.message);
-
-    res.status(503).json({
-      status: 'error',
-      database: 'disconnected'
-    });
-  }
-});
 
 // MATCH API
 
@@ -785,19 +817,55 @@ async function generateBall() {
 
     await client.query('BEGIN');
 
+    // Lock match row to prevent concurrent updates.
+    const lockedResult = await client.query(
+      `SELECT *
+       FROM matches
+       WHERE match_id = $1
+       FOR UPDATE`,
+      [MATCH_ID]
+    );
+
+    if (!lockedResult.rows.length) {
+      throw new Error('Match not found in database.');
+    }
+
+    const dbMatch = lockedResult.rows[0];
+
+    // Reconcile sequence with database history.
+    const latestResult = await client.query(
+      `SELECT COALESCE(MAX(seq), 0)::INTEGER AS max_seq
+       FROM balls
+       WHERE match_id = $1`,
+      [MATCH_ID]
+    );
+
+    const latestSeq = Number(latestResult.rows[0].max_seq);
+
+    const nextSeq = Math.max(
+      Number(dbMatch.seq) || 0,
+      latestSeq
+    ) + 1;
+
+    const dbLegalBalls = Number(dbMatch.legal_balls);
+    const dbWickets = Number(dbMatch.wickets);
+    const dbScore = Number(dbMatch.score);
+    const dbInnings = Number(dbMatch.innings);
+    const dbBattingTeam = dbMatch.batting_team;
+
+    // Check innings completion.
+
     if (
-      match.legalBalls >= 120 ||
-      match.wickets >= 10
+      dbLegalBalls >= 120 ||
+      dbWickets >= 10
     ) {
       const nextTeam =
-        match.battingTeam === 'India'
+        dbBattingTeam === 'India'
           ? 'Australia'
           : 'India';
 
       const nextInnings =
-        match.innings === 1 ? 2 : 1;
-
-      const nextSeq = match.seq + 1;
+        dbInnings === 1 ? 2 : 1;
 
       await client.query(
         `UPDATE matches
@@ -826,40 +894,40 @@ async function generateBall() {
 
       ballHistory = [];
 
-      const inningsEvent = {
+      io.to(`match:${MATCH_ID}`).emit('innings', {
         seq: nextSeq,
         innings: nextInnings,
         battingTeam: nextTeam,
         commentary: `${nextTeam} innings started!`
-      };
+      });
 
-      io.to(`match:${MATCH_ID}`).emit(
-        'innings',
-        inningsEvent
-      );
+      console.log(`${nextTeam} innings started.`);
 
       return true;
     }
+
+    // Generate next ball.
 
     const event = outcomes[
       Math.floor(Math.random() * outcomes.length)
     ];
 
     const ballLabel =
-      `${Math.floor(match.legalBalls / 6)}.${(match.legalBalls % 6) + 1}`;
+      `${Math.floor(dbLegalBalls / 6)}.${(dbLegalBalls % 6) + 1}`;
 
-    const nextScore = match.score + event.runs;
+    const nextScore = dbScore + event.runs;
 
     const nextWickets = Math.min(
       10,
-      match.wickets + (event.wicket ? 1 : 0)
+      dbWickets + (event.wicket ? 1 : 0)
     );
 
-    const nextBalls = match.legalBalls + 1;
-    const nextSeq = match.seq + 1;
+    const nextBalls = dbLegalBalls + 1;
 
-    const currentInnings = match.innings;
-    const currentTeam = match.battingTeam;
+    const currentInnings = dbInnings;
+    const currentTeam = dbBattingTeam;
+
+    // Update match score and sequence.
 
     await client.query(
       `UPDATE matches
@@ -877,6 +945,8 @@ async function generateBall() {
         MATCH_ID
       ]
     );
+
+    // Insert ball.
 
     await client.query(
       `INSERT INTO balls (
@@ -908,13 +978,15 @@ async function generateBall() {
       ]
     );
 
+    // Settle predictions after over completion.
+
     const overFinished =
       nextBalls % 6 === 0 ||
       nextWickets >= 10;
 
     if (overFinished) {
       const completedOverNumber =
-        Math.floor(match.legalBalls / 6) + 1;
+        Math.floor(dbLegalBalls / 6) + 1;
 
       await settlePredictions(
         client,
@@ -924,6 +996,8 @@ async function generateBall() {
     }
 
     await client.query('COMMIT');
+
+    // Update in-memory match only after successful commit.
 
     match.score = nextScore;
     match.wickets = nextWickets;
@@ -956,7 +1030,7 @@ async function generateBall() {
     io.to(`match:${MATCH_ID}`).emit('ball', ballData);
 
     console.log(
-      `Saved: ${ballLabel} | ${nextScore}/${nextWickets}`
+      `Saved: ${ballLabel} | ${nextScore}/${nextWickets} | Seq: ${nextSeq}`
     );
 
     return true;
