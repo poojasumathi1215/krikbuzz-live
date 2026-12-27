@@ -18,12 +18,11 @@ const MATCH_ID = 'demo';
 
 const allowedOrigins = [
   'http://localhost:5173',
-  'http://127.0.0.1:5173'
-];
+  'http://127.0.0.1:5173',
+  process.env.CLIENT_URL
+].filter(Boolean);
 
-// ------------------------------------
 // MIDDLEWARE
-// ------------------------------------
 
 app.use(cors({
   origin: allowedOrigins,
@@ -32,12 +31,11 @@ app.use(cors({
 }));
 
 app.use(express.json({ limit: '20kb' }));
+
 app.use('/api/auth', authRoutes);
 app.use('/api/ai', aiRoutes);
 
-// ------------------------------------
 // SOCKET.IO
-// ------------------------------------
 
 const io = new Server(server, {
   cors: {
@@ -46,9 +44,7 @@ const io = new Server(server, {
   }
 });
 
-// ------------------------------------
-// GLOBAL MATCH STATE
-// ------------------------------------
+// MATCH STATE
 
 let match = null;
 let ballHistory = [];
@@ -61,9 +57,7 @@ const predictionBands = {
   '11+': { min: 11, max: Infinity }
 };
 
-// ------------------------------------
-// CHAT MODERATION AND RATE LIMIT
-// ------------------------------------
+// CHAT MODERATION
 
 const chatRateLimits = new Map();
 
@@ -111,9 +105,7 @@ function checkChatRateLimit(userId) {
   return true;
 }
 
-// ------------------------------------
 // MATCH CALCULATIONS
-// ------------------------------------
 
 function getOvers() {
   return `${Math.floor(match.legalBalls / 6)}.${match.legalBalls % 6}`;
@@ -140,9 +132,7 @@ function getMatchData() {
   };
 }
 
-// ------------------------------------
-// LOAD MATCH FROM POSTGRESQL
-// ------------------------------------
+// LOAD MATCH FROM DATABASE
 
 async function loadMatch() {
   const matchResult = await pool.query(
@@ -197,14 +187,10 @@ async function loadMatch() {
       : 'Australia'
   }));
 
-  console.log(
-    'Match and ball history loaded from PostgreSQL.'
-  );
+  console.log('Match and ball history loaded from PostgreSQL.');
 }
 
-// ------------------------------------
-// AUTHENTICATION MIDDLEWARE
-// ------------------------------------
+// AUTHENTICATION
 
 async function authenticate(req, res, next) {
   try {
@@ -246,9 +232,7 @@ async function authenticate(req, res, next) {
   }
 }
 
-// ------------------------------------
-// ADMIN ROLE MIDDLEWARE
-// ------------------------------------
+// ADMIN MIDDLEWARE
 
 function requireAdmin(req, res, next) {
   if (!req.user || req.user.role !== 'admin') {
@@ -260,9 +244,7 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-// ------------------------------------
 // HEALTH API
-// ------------------------------------
 
 app.get('/api/health', async (req, res) => {
   try {
@@ -281,6 +263,8 @@ app.get('/api/health', async (req, res) => {
     });
 
   } catch (error) {
+    console.error('Health check error:', error.message);
+
     res.status(503).json({
       status: 'error',
       database: 'disconnected'
@@ -288,9 +272,7 @@ app.get('/api/health', async (req, res) => {
   }
 });
 
-// ------------------------------------
 // MATCH API
-// ------------------------------------
 
 app.get('/api/matches', (req, res) => {
   if (!match) {
@@ -320,9 +302,7 @@ app.get('/api/matches/:id', (req, res) => {
   res.json(getMatchData());
 });
 
-// ------------------------------------
 // BALL HISTORY API
-// ------------------------------------
 
 app.get('/api/matches/:id/balls', async (req, res) => {
   try {
@@ -360,9 +340,7 @@ app.get('/api/matches/:id/balls', async (req, res) => {
   }
 });
 
-// ------------------------------------
-// FAN CHAT - LOAD LATEST 50 MESSAGES
-// ------------------------------------
+// CHAT HISTORY
 
 app.get('/api/chat', async (req, res) => {
   try {
@@ -395,9 +373,7 @@ app.get('/api/chat', async (req, res) => {
   }
 });
 
-// ------------------------------------
-// FAN CHAT - SEND MESSAGE
-// ------------------------------------
+// SEND CHAT MESSAGE
 
 app.post('/api/chat', authenticate, async (req, res) => {
   try {
@@ -466,9 +442,7 @@ app.post('/api/chat', authenticate, async (req, res) => {
   }
 });
 
-// ------------------------------------
-// PREDICTION SUBMISSION API
-// ------------------------------------
+// PREDICTION SUBMISSION
 
 app.post('/api/predictions', authenticate, async (req, res) => {
   try {
@@ -567,9 +541,7 @@ app.post('/api/predictions', authenticate, async (req, res) => {
   }
 });
 
-// ------------------------------------
-// GET MY PREDICTIONS
-// ------------------------------------
+// MY PREDICTIONS
 
 app.get('/api/predictions/mine', authenticate, async (req, res) => {
   try {
@@ -604,9 +576,7 @@ app.get('/api/predictions/mine', authenticate, async (req, res) => {
   }
 });
 
-// ------------------------------------
-// LEADERBOARD API
-// ------------------------------------
+// LEADERBOARD
 
 app.get('/api/leaderboard', async (req, res) => {
   try {
@@ -639,9 +609,7 @@ app.get('/api/leaderboard', async (req, res) => {
   }
 });
 
-// ------------------------------------
-// WEBSOCKET CONNECTION
-// ------------------------------------
+// WEBSOCKET
 
 io.on('connection', async (socket) => {
   const matchId =
@@ -699,9 +667,7 @@ io.on('connection', async (socket) => {
   });
 });
 
-// ------------------------------------
-// RANDOM DEMO BALL OUTCOMES
-// ------------------------------------
+// DEMO BALL OUTCOMES
 
 const outcomes = [
   { runs: 0, wicket: false, text: 'Dot ball! Good bowling.' },
@@ -714,9 +680,7 @@ const outcomes = [
   { runs: 0, wicket: true, text: 'OUT! What a wicket!' }
 ];
 
-// ------------------------------------
-// SETTLE OVER PREDICTIONS
-// ------------------------------------
+// SETTLE PREDICTIONS
 
 async function settlePredictions(
   client,
@@ -805,9 +769,7 @@ async function settlePredictions(
   }
 }
 
-// ------------------------------------
-// GENERATE AND SAVE CRICKET BALL
-// ------------------------------------
+// GENERATE BALL
 
 async function generateBall() {
   if (generatingBall || !match) {
@@ -1004,10 +966,7 @@ async function generateBall() {
       await client.query('ROLLBACK').catch(() => {});
     }
 
-    console.error(
-      'Ball save failed:',
-      error.message
-    );
+    console.error('Ball save failed:', error);
 
     return false;
 
@@ -1020,9 +979,7 @@ async function generateBall() {
   }
 }
 
-// ------------------------------------
-// ADMIN-ONLY SIMULATOR API
-// ------------------------------------
+// ADMIN SIMULATOR
 
 app.post(
   '/api/matches/:id/simulate',
@@ -1056,10 +1013,7 @@ app.post(
       });
 
     } catch (error) {
-      console.error(
-        'Admin simulation error:',
-        error.message
-      );
+      console.error('Admin simulation error:', error);
 
       res.status(500).json({
         message: 'Simulation failed.'
@@ -1068,12 +1022,16 @@ app.post(
   }
 );
 
-// ------------------------------------
-// START BACKEND
-// ------------------------------------
+// START SERVER
 
 async function startServer() {
   try {
+    console.log('Connecting to PostgreSQL...');
+
+    await pool.query('SELECT 1');
+
+    console.log('PostgreSQL connection successful.');
+
     await loadMatch();
 
     server.listen(PORT, () => {
@@ -1085,11 +1043,10 @@ async function startServer() {
       console.log('Predictions: Enabled');
       console.log('Fan Chat: Enabled');
       console.log('Gemini AI Routes: Enabled');
-      console.log(`Server: http://localhost:${PORT}`);
+      console.log(`Port: ${PORT}`);
       console.log('WebSocket: Ready');
       console.log('================================');
 
-      // Start simulator only after successful server startup.
       if (!ballTimer) {
         ballTimer = setInterval(() => {
           generateBall();
@@ -1098,35 +1055,27 @@ async function startServer() {
     });
 
   } catch (error) {
-    console.error(
-      'Server startup failed:',
-      error.message
-    );
+    console.error('================================');
+    console.error('SERVER STARTUP FAILED!');
+    console.error('Error name:', error.name);
+    console.error('Error message:', error.message);
+    console.error('Full error:', error);
+    console.error('Stack trace:', error.stack);
+    console.error('================================');
 
-    process.exitCode = 1;
+    process.exit(1);
   }
 }
 
-// ------------------------------------
 // SERVER ERROR HANDLING
-// ------------------------------------
 
 server.on('error', error => {
-  if (error.code === 'EADDRINUSE') {
-    console.error(
-      `Port ${PORT} is already in use. Stop the old backend first.`
-    );
+  console.error('SERVER ERROR:', error);
 
-    process.exitCode = 1;
-  } else {
-    console.error('Server error:', error.message);
-    process.exitCode = 1;
-  }
+  process.exit(1);
 });
 
-// ------------------------------------
 // GRACEFUL SHUTDOWN
-// ------------------------------------
 
 async function shutdown() {
   console.log('Stopping Krikbuzz Live backend...');
@@ -1145,8 +1094,6 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-// ------------------------------------
 // START APPLICATION
-// ------------------------------------
 
 startServer();
