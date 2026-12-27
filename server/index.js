@@ -67,7 +67,7 @@ const predictionBands = {
 
 const chatRateLimits = new Map();
 
-const CHAT_WINDOW_MS = 10_000;
+const CHAT_WINDOW_MS = 10000;
 const CHAT_MAX_MESSAGES = 5;
 
 const abusiveWords = [
@@ -1088,11 +1088,14 @@ async function startServer() {
       console.log(`Server: http://localhost:${PORT}`);
       console.log('WebSocket: Ready');
       console.log('================================');
-    });
 
-    ballTimer = setInterval(() => {
-      generateBall();
-    }, 3000);
+      // Start simulator only after successful server startup.
+      if (!ballTimer) {
+        ballTimer = setInterval(() => {
+          generateBall();
+        }, 3000);
+      }
+    });
 
   } catch (error) {
     console.error(
@@ -1113,8 +1116,11 @@ server.on('error', error => {
     console.error(
       `Port ${PORT} is already in use. Stop the old backend first.`
     );
+
+    process.exitCode = 1;
   } else {
     console.error('Server error:', error.message);
+    process.exitCode = 1;
   }
 });
 
